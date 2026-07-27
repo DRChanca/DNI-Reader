@@ -36,6 +36,7 @@ import json
 import unicodedata
 from pathlib import Path
 from difflib import get_close_matches
+from datetime import datetime
 
 import cv2
 import numpy as np
@@ -190,14 +191,89 @@ def _normalizar_fecha(texto: str):
     partes = re.findall(r"\d+", texto)
     if len(partes) == 3:
         dia, mes, anio = partes
-        if len(anio) == 4 and 1 <= int(dia) <= 31 and 1 <= int(mes) <= 12:
-            return f"{int(dia):02d}/{int(mes):02d}/{anio}"
+        if len(anio) == 4:
+            try:
+                fecha = datetime(int(anio), int(mes), int(dia))
+                return fecha.strftime("%d/%m/%Y")
+            except ValueError:
+                pass
     compacto = re.sub(r"\D", "", texto)
     if len(compacto) == 8:
         dia, mes, anio = compacto[:2], compacto[2:4], compacto[4:]
-        if 1 <= int(dia) <= 31 and 1 <= int(mes) <= 12:
-            return f"{dia}/{mes}/{anio}"
+        try:
+            fecha = datetime(int(anio), int(mes), int(dia))
+            return fecha.strftime("%d/%m/%Y")
+        except ValueError:
+            pass
     return None
+
+
+def _parsear_fecha(texto: str):
+    """Devuelve fecha datetime o None si no tiene formato DD/MM/AAAA válido."""
+    try:
+        return datetime.strptime(texto, "%d/%m/%Y")
+    except (TypeError, ValueError):
+        return None
+
+
+def _reconciliar_fechas_documento(resultado: dict):
+    """Asegura que emisión <= validez y reparte pendientes cuando sea posible."""
+    fechas = resultado["fechas"]
+    pendientes_originales = list(
+        resultado["lectura_pendiente_revision"]["fechas_sin_asignar"]
+    )
+    pendientes_revision = []
+
+    candidatos = {}
+
+    def agregar_candidata(texto: str, origen: str):
+        if not texto:
+            return
+        normalizada = _normalizar_fecha(texto)
+        if not normalizada:
+            pendientes_revision.append(texto)
+            return
+        fecha = _parsear_fecha(normalizada)
+        if not fecha:
+            pendientes_revision.append(texto)
+            return
+        if normalizada not in candidatos:
+            candidatos[normalizada] = {
+                "fecha": fecha,
+                "origenes": {origen},
+            }
+        else:
+            candidatos[normalizada]["origenes"].add(origen)
+
+    agregar_candidata(fechas.get("emision"), "emision")
+    agregar_candidata(fechas.get("validez"), "validez")
+    for pendiente in pendientes_originales:
+        agregar_candidata(pendiente, "pendiente")
+
+    fechas["emision"] = None
+    fechas["validez"] = None
+
+    ordenadas = sorted(
+        ((texto, data["fecha"], data["origenes"]) for texto, data in candidatos.items()),
+        key=lambda item: item[1],
+    )
+
+    if len(ordenadas) >= 2:
+        fechas["emision"] = ordenadas[0][0]
+        fechas["validez"] = ordenadas[-1][0]
+        for texto, _, _ in ordenadas[1:-1]:
+            pendientes_revision.append(texto)
+    elif len(ordenadas) == 1:
+        texto, _, origenes = ordenadas[0]
+        # Con una única fecha candidata se conserva el rol detectado cuando existe.
+        if "emision" in origenes and "validez" not in origenes:
+            fechas["emision"] = texto
+        elif "validez" in origenes and "emision" not in origenes:
+            fechas["validez"] = texto
+        else:
+            fechas["emision"] = texto
+
+    resultado["lectura_pendiente_revision"]["fechas_sin_asignar"] = pendientes_revision
 
 
 def _valor_campo(valores: list, campo: str):
@@ -415,6 +491,7 @@ def construir_json(detecciones: list) -> dict:
         else:
             pendientes.append(fecha)
     resultado["lectura_pendiente_revision"]["fechas_sin_asignar"] = pendientes
+    _reconciliar_fechas_documento(resultado)
     return resultado
 
 
@@ -457,13 +534,6 @@ def main():
 
         # Construir y guardar JSON estructurado
         datos_json = construir_json(detecciones_ordenadas)
-
-        pendientes = datos_json["lectura_pendiente_revision"]["fechas_sin_asignar"]
-
-        if len(pendientes) == 2 and pendientes[0][:5] == pendientes[1][:5]:
-            datos_json["fechas"]["emision"] = pendientes[0]
-            datos_json["fechas"]["validez"] = pendientes[1]
-            datos_json["lectura_pendiente_revision"]["fechas_sin_asignar"] = []
 
         salida_json = Path(ruta_imagen).with_suffix(".json")
         salida_json.write_text(
