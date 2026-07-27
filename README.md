@@ -7,8 +7,9 @@ Python script to read the **front side of a Spanish DNI** from an image, extract
 ## What it does
 
 - Preprocesses the image (denoise, contrast enhancement, sharpening).
-- Runs OCR with **EasyOCR** (Spanish language).
-- Detects DNI labels (including bilingual variants) and maps values to:
+- Runs OCR with **EasyOCR** (Spanish language model).
+- Detects DNI labels in **Spanish, Basque, Galician, and Catalan/Valencian**
+  (including bilingual variants) and maps values to:
   - document number
   - support number
   - holder name/surnames
